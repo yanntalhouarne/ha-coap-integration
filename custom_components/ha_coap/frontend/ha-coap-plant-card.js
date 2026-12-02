@@ -14,8 +14,9 @@
  * They find a board's entities from its device (their translation keys), so only the device is
  * chosen: its soil as a gauge with its watering target, when it needs water next (and its forecast
  * on the soil's last two days), when it was last watered, its battery, air and temperature, the
- * pump (run time, Water, or hold Water to choose how long), and with the fleet manager its photo,
- * its water tank and its care tasks.
+ * pump (run time, Water, or hold Water to choose how long), Beep (to find the board), and with the
+ * fleet manager its photo, its water tank and its care tasks. The list shows each plant's soil and
+ * battery, with Beep.
  */
 
 const CARD = 'ha-coap-plant-card';
@@ -119,6 +120,15 @@ function plantDrawing(wilt, cls = '') {
 
 const wiltOf = (soil, target) => (soil === null ? 0.35 : clamp((target + 12 - soil) / 24, 0, 1));
 
+/* A battery's icon: charging, or its level in steps of 10 */
+function batteryIcon(pct, charging) {
+  if (charging) return 'mdi:battery-charging';
+  if (pct === null) return 'mdi:battery-unknown';
+  return `mdi:battery${pct >= 95 ? '' : `-${Math.max(10, Math.round(pct / 10) * 10)}`}`;
+}
+
+const BEEP_SHOWN_MS = 3000;  // a beep button shows it's beeping this long (the board beeps 6 times)
+
 class HaCoapPlantCard extends HTMLElement {
   static getConfigElement() {
     return document.createElement(`${CARD}-editor`);
@@ -170,7 +180,7 @@ class HaCoapPlantCard extends HTMLElement {
     if (this._dragging || this._holding) return;  // not redrawn under the finger
     this._ids = entitiesOf(this._hass, this._config.device);
     this._noticeWatering();
-    const signature = JSON.stringify([this._config, this._confirming, this._pendingRunTime, this._choosing, this._splash,
+    const signature = JSON.stringify([this._config, this._confirming, this._pendingRunTime, this._choosing, this._splash, this._beeping,
       this._history && this._history.length, Object.values(this._ids).map((id) => this._hass.states[id]?.last_updated)]);
     if (signature === this._signature) return;
     this._signature = signature;
@@ -279,7 +289,10 @@ class HaCoapPlantCard extends HTMLElement {
               `<span class="badge ${cls}"><ha-icon icon="${icon}"></ha-icon>${esc(text)}</span>`).join('')}</span>` : ''}
           </span>
         </button>
-        <div class="mood ${mood.key}">${plantDrawing(mood.key === 'offline' ? 0.5 : wiltOf(soil, target), 'mood-plant')}<span>${esc(mood.text)}</span></div>
+        <div class="top-end">
+          <div class="mood ${mood.key}">${plantDrawing(mood.key === 'offline' ? 0.5 : wiltOf(soil, target), 'mood-plant')}<span>${esc(mood.text)}</span></div>
+          ${this._beepButton(online)}
+        </div>
       </div>
       <div class="main">
         <button class="gauge" data-more="${esc(this._ids.soil_moisture)}">${gauge}</button>
@@ -339,6 +352,14 @@ class HaCoapPlantCard extends HTMLElement {
     </div>`;
   }
 
+  /* Beep: its buzzer beeps, to find the board (its Beep button entity) */
+  _beepButton(online) {
+    if (!this._ids.ping) return '';
+    return `<button class="beep ${this._beeping ? 'beeping' : ''}" data-action="beep" ${online ? '' : 'disabled'}
+      title="${online ? 'Beep, to find this board' : 'Not answering'}" aria-label="Beep">
+      <ha-icon icon="mdi:volume-high"></ha-icon></button>`;
+  }
+
   /* How long its battery lasts (Battery days left, from the fleet manager), or that it's on USB:
    * {icon, text, key}; null when not known */
   _batteryLasts() {
@@ -357,8 +378,7 @@ class HaCoapPlantCard extends HTMLElement {
     const plugged = this._state('plugged_in')?.state === 'on';
     if (battery) {
       const pct = num(battery);
-      const icon = charging ? 'mdi:battery-charging' : pct === null ? 'mdi:battery-unknown'
-        : `mdi:battery${pct >= 95 ? '' : `-${Math.max(10, Math.round(pct / 10) * 10)}`}`;
+      const icon = batteryIcon(pct, charging);
       const extra = charging ? 'charging' : plugged ? 'on USB' : '';  // how long it lasts: in the facts
       chips.push([icon, pct !== null ? `${Math.round(pct)} %` : '—', extra, 'battery', pct !== null && pct < 20 && !plugged ? 'bad' : '']);
     }
@@ -506,6 +526,17 @@ class HaCoapPlantCard extends HTMLElement {
 
   async _action(el) {
     const action = el.dataset.action;
+    if (action === 'beep') {  // harmless: at once, no second tap
+      if (this._beeping) return;
+      this._beeping = true;
+      haptic('light');
+      clearTimeout(this._beepTimer);
+      this._beepTimer = setTimeout(() => { this._beeping = false; this._signature = null; this._render(); }, BEEP_SHOWN_MS);
+      this._signature = null;
+      this._render();
+      await this._call('button', 'press', { entity_id: this._ids.ping });
+      return;
+    }
     if (action === 'water' && this._held) {  // the click after a hold: the choice is open
       this._held = false;
       return;
@@ -655,7 +686,9 @@ class HaCoapPlantsCard extends HTMLElement {
         else line = `${mood.text}${ok(next) ? ` · needs water ${relative(next.state)}` : ''}`;
       }
       const photo = s('plant_photo');
-      return { device, ids, mood, soil, target, score, nextAt, line, picture: ok(photo) ? photo.attributes.entity_picture : null };
+      const battery = s('battery') ? { pct: num(s('battery')), charging: s('charging')?.state === 'on',
+        plugged: s('plugged_in')?.state === 'on' } : null;
+      return { device, ids, mood, soil, target, score, nextAt, line, battery, picture: ok(photo) ? photo.attributes.entity_picture : null };
     }).sort((a, b) => a.score - b.score || a.nextAt - b.nextAt
       || (a.device.name_by_user || a.device.name).localeCompare(b.device.name_by_user || b.device.name));
   }
@@ -664,9 +697,12 @@ class HaCoapPlantsCard extends HTMLElement {
     if (!this._hass || !this._config) return;
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     const plants = this._plants();
-    const signature = JSON.stringify([this._config, plants.map((p) => [p.device.id, p.line, p.soil, p.score, p.picture])]);
+    this._beeping = this._beeping || new Set();
+    const signature = JSON.stringify([this._config, [...this._beeping],
+      plants.map((p) => [p.device.id, p.line, p.soil, p.score, p.picture, p.battery, p.ids.ping])]);
     if (signature === this._signature) return;
     this._signature = signature;
+    this._beepIds = Object.fromEntries(plants.map((p) => [p.device.id, p.ids.ping]));
     const counts = {};
     for (const p of plants) counts[p.score] = (counts[p.score] || 0) + 1;
     const summary = [[0, 'thirsty'], [2, 'tank low'], [3, 'care due'], [4, 'not answering']]
@@ -678,16 +714,48 @@ class HaCoapPlantsCard extends HTMLElement {
         const color = p.soil === null ? 'var(--disabled-text-color, #9e9e9e)' : p.soil < p.target ? 'var(--warning-color, #ffa600)'
           : p.soil > 85 ? 'var(--info-color, #039be5)' : 'var(--success-color, #43a047)';
         const ring = p.soil === null ? 0 : clamp(p.soil, 0, 100);
-        return `<button class="row ${p.mood.key} score-${p.score}" data-more="${esc(p.ids.soil_moisture || '')}">
-          ${p.picture ? `<img class="avatar" src="${esc(p.picture)}" alt="">` : `<span class="avatar drawn">${plantDrawing(p.mood.key === 'offline' ? 0.5 : wiltOf(p.soil, p.target))}</span>`}
-          <span class="row-text"><span class="row-name">${esc(p.device.name_by_user || p.device.name)}</span><span class="row-line">${esc(p.line)}</span></span>
-          <span class="ring" style="--v:${ring};--c:${color}"><span>${p.soil === null ? '—' : `${Math.round(p.soil)}%`}</span></span>
-        </button>`;
+        const name = p.device.name_by_user || p.device.name;
+        const b = p.battery;
+        const battery = b ? `<span class="row-battery ${b.pct !== null && b.pct < 20 && !b.plugged ? 'bad' : ''}"
+            data-more="${esc(p.ids.battery || '')}" title="Battery${b.charging ? ', charging' : b.plugged ? ', on USB' : ''}">
+            <ha-icon icon="${b.plugged && !b.charging ? 'mdi:power-plug' : batteryIcon(b.pct, b.charging)}"></ha-icon>${b.pct === null ? '—' : `${Math.round(b.pct)}%`}</span>` : '';
+        const beeping = this._beeping.has(p.device.id);
+        return `<div class="row ${p.mood.key} score-${p.score}">
+          <button class="row-main" data-more="${esc(p.ids.soil_moisture || '')}">
+            ${p.picture ? `<img class="avatar" src="${esc(p.picture)}" alt="">` : `<span class="avatar drawn">${plantDrawing(p.mood.key === 'offline' ? 0.5 : wiltOf(p.soil, p.target))}</span>`}
+            <span class="row-text"><span class="row-name">${esc(name)}</span><span class="row-line">${esc(p.line)}</span></span>
+            ${battery}
+            <span class="ring" style="--v:${ring};--c:${color}"><span>${p.soil === null ? '—' : `${Math.round(p.soil)}%`}</span></span>
+          </button>
+          ${p.ids.ping ? `<button class="beep row-beep ${beeping ? 'beeping' : ''}" data-beep="${esc(p.device.id)}" ${p.mood.key === 'offline' ? 'disabled' : ''}
+            title="${p.mood.key === 'offline' ? 'Not answering' : `Beep, to find ${esc(name)}`}" aria-label="Beep ${esc(name)}"><ha-icon icon="mdi:volume-high"></ha-icon></button>` : ''}
+        </div>`;
       }).join('')}
     </ha-card>`;
-    this.shadowRoot.querySelectorAll('[data-more]').forEach((el) => el.addEventListener('click', () => {
+    this.shadowRoot.querySelectorAll('[data-more]').forEach((el) => el.addEventListener('click', (event) => {
+      event.stopPropagation();  // the battery's own entity, not the row's
       if (el.dataset.more) this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId: el.dataset.more }, bubbles: true, composed: true }));
     }));
+    this.shadowRoot.querySelectorAll('[data-beep]').forEach((el) => el.addEventListener('click', () => this._beep(el.dataset.beep)));
+  }
+
+  /* Beep: a board's buzzer beeps, to find it (its Beep button entity), at once: it's harmless */
+  async _beep(deviceId) {
+    const entityId = this._beepIds?.[deviceId];
+    if (!entityId || this._beeping.has(deviceId)) return;
+    this._beeping.add(deviceId);
+    haptic('light');
+    const done = () => { this._beeping.delete(deviceId); this._signature = null; this._render(); };
+    setTimeout(done, BEEP_SHOWN_MS);
+    this._signature = null;
+    this._render();
+    try {
+      await this._hass.callService('button', 'press', { entity_id: entityId });
+    } catch (err) {
+      haptic('failure');
+      this.dispatchEvent(new CustomEvent('hass-notification', { detail: { message: err.message || String(err) }, bubbles: true, composed: true }));
+      done();
+    }
   }
 }
 
@@ -809,6 +877,15 @@ const STYLE = `<style>
     font-weight: 500; white-space: nowrap; color: var(--plant-accent);
     background: color-mix(in srgb, var(--plant-accent) 14%, transparent); }
   .mood .plant { width: 22px; height: 22px; }
+  .top-end { display: flex; align-items: center; gap: 6px; flex: none; }
+  .beep { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: none;
+    border: 1px solid var(--divider-color, rgba(127,127,127,.3)); transition: background .2s, transform .1s; }
+  .beep:hover:not([disabled]) { background: var(--secondary-background-color, rgba(127,127,127,.08)); }
+  .beep:active:not([disabled]) { transform: scale(.92); }
+  .beep[disabled] { opacity: .4; cursor: default; }
+  .beep.beeping { border-color: var(--primary-color, #03a9f4); background: color-mix(in srgb, var(--primary-color, #03a9f4) 14%, transparent); }
+  .beep.beeping ha-icon { color: var(--primary-color, #03a9f4); animation: ring .25s ease-in-out 12 alternate; }
+  @keyframes ring { from { transform: rotate(-14deg); } to { transform: rotate(14deg); } }
   .mood.watering .plant { animation: sway 1.6s ease-in-out infinite; transform-origin: 50% 90%; }
   @keyframes sway { 50% { transform: rotate(-6deg); } }
   .main { display: grid; grid-template-columns: minmax(120px, 160px) 1fr; gap: 12px; align-items: center; }
@@ -914,9 +991,17 @@ const LIST_STYLE = `<style>
   .list-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
   .list-title { font-size: 20px; font-weight: 600; }
   .list-summary { font-size: 13px; color: var(--secondary-text-color); }
-  .row { display: grid; grid-template-columns: 40px 1fr auto; align-items: center; gap: 12px; padding: 8px; border-radius: 12px; width: 100%;
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px;
     --row-accent: var(--success-color, #43a047); }
-  .row:hover { background: var(--secondary-background-color, rgba(127,127,127,.08)); }
+  .row-main { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto auto; align-items: center; gap: 12px;
+    padding: 8px; border-radius: 12px; width: 100%; }
+  .row-main:hover { background: var(--secondary-background-color, rgba(127,127,127,.08)); }
+  .row-battery { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; font-weight: 500; white-space: nowrap;
+    color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+  .row-battery ha-icon { --mdc-icon-size: 18px; }
+  .row-battery.bad, .row-battery.bad ha-icon { color: var(--error-color, #db4437); }
+  .row-beep { width: 36px; height: 36px; border-color: transparent; }
+  @media (max-width: 380px) { .row-main { gap: 8px; } .row-battery ha-icon { display: none; } }
   .row.thirsty, .row.score-2, .row.score-3 { --row-accent: var(--warning-color, #ffa600); }
   .row.offline { --row-accent: var(--error-color, #db4437); }
   .row.watering { --row-accent: var(--info-color, #039be5); }

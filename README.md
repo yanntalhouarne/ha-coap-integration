@@ -81,7 +81,8 @@ last watered; the water used; its soil over the last 2 days, with the target, an
 to when it goes under the target ("needs water in 1.5 d"); its battery (and its days left, or
 charging), temperature and air. Then its pump: the run time as a slider (it asks "Change the run
 time to 6 s?" before changing it) and **Water**: tap twice (once to ask, once to water), or hold it
-to choose how long, 1 to 9 s, this time only. Drops fall over the gauge while it waters, and a
+to choose how long, 1 to 9 s, this time only. **Beep** (beside how the plant is) makes the board
+beep, to find it: at once, no second tap. Drops fall over the gauge while it waters, and a
 splash shows when a watering ends (from here or anywhere). With the fleet manager connected: badges
 for a low tank and the care tasks due, its water tank (with **Refilled**, tapped twice too) and its
 care tasks that are due (tap one once it's done; the next one coming shows under them). Tapping a
@@ -94,8 +95,9 @@ title: Plants   # optional
 ```
 
 **HA CoAP plants** lists every plant, the most urgent first: thirsty, watering, a tank to refill,
-care due, not answering, then by when each needs water, with a line on what to do and its soil as
-a ring. Tap one for its soil.
+care due, not answering, then by when each needs water, with a line on what to do, its battery (red
+under 20 %; a plug on USB) and its soil as a ring, and **Beep** to find it. Tap one for its soil, its
+battery for its battery.
 
 ## Pushes, and gaps filled in
 
